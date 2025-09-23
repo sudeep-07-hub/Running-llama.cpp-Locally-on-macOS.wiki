@@ -163,13 +163,6 @@ Create a Python Client ( client.py ) :
 
 -- [client](https://github.com/Sudeep5663/llama.cpp/blob/main/test4.py)
 
-**Run the server**
+Run :
 
-Make sure you have Uvicorn installed :
-
-    pip install uvicorn
-
-Start the FastAPI server with :
-
-    uvicorn <file_name>:app --reload
-
+    python3 client.py

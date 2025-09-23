@@ -125,6 +125,10 @@ Fuse the adapters into this base model :
 	--adapter-path ./adapters/ \
 	--save-path ./hf_fused_model
 
+Reference :
+
+
+
 ## 7. Convert fused Hugging Face model to GGUF :
 
 Use the llama.cpp conversion script, Clone llama.cpp repository to your local system if not :

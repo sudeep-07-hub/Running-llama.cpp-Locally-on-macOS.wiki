@@ -156,3 +156,9 @@ Finally, serve the fine-tuned model :
     -ngl -1 \
     -t 8 \
     -kvu
+
+## 10. Query via Python :
+
+Create a Python Client ( client.py ) :
+
+-- [client](https://github.com/Sudeep5663/llama.cpp/blob/main/test4.py)

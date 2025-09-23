@@ -1,177 +1,227 @@
-# Fine-Tuning LLM with mlx_lm
+# RAG with ChromaDB + FastAPI + Similarity Filtering
 
-This document walks through how to fine-tune a llm using mlx_lm framework, and how to convert the resulting fine-tuned models into GGUF format for use with llama.cpp.
+This document explains how to run a retrieval-augmented generation (RAG) service using FastAPI, ChromaDB, Sentence Transformers, and a local LLaMA.cpp server (chat-completions API).
 
-## 1. Install mlx_lm :
+## Prerequisites :
 
-If not already installed :
+* OS: macOS
+* Python: ≥ 3.9 (recommend 3.10+)
+* Packages:
 
-    pip install mlx_lm
+        pip install fastapi uvicorn httpx sentence-transformers chromadb scikit-learn tiktoken numpy
 
-**Note** : Requires Python 3.10+ and macOS with Apple Silicon ( M1/M2/M3).
+* Start llama.cpp server:
+        
+        llama-server --model ./fine_tuned_GGUF_model.gguf --port 8080 --host 0.0.0.0 --api-key <Your api key> -ngl -1 -t 8 -kvu
 
-Reference :
+## 1. Data Preparation :
 
-[mlx - 1](https://github.com/ml-explore/mlx/blob/main/README.md),
-[mlx - 2](https://ml-explore.github.io/mlx/build/html/index.html#)
+* Input training data (chat format).
+* Each chat flattened into text chunks.
+* Chunks are embedded using all-MiniLM-L6-v2 and stored in ChromaDB.
 
-## 2. Convert Hugging Face model to MLX format :
+        encoder = ST('all-MiniLM-L6-v2')
 
-You can start with a Hugging Face transformer model and convert it to MLX for training. Quantization helps save VRAM during fine-tuning.
+        with open("data/train.jsonl", "r") as f: 
+            training_data = [json.loads(line) for line in f]
 
-     mlx_lm.convert —hf-path < Hugging Face Model path > -q
+        training_chunks = [
+            "\n".join([f"{m['role'].capitalize()}: {m['content']}" for m in chat['messages']])
+            for chat in training_data
+        ]
 
-Flags explained :
+        embeddings = encoder.encode(training_chunks)
 
-`- -hf-path —> Path to the Hugging Face model`
+        clints = chromadb.Client()
+        collection = clints.create_collection("B9_FAQ")
 
-`-q —> Generate a quantized model.`
-
-This produces a quantized mlx_model ready for fine-tuning.
-
-## 3. Prepare the Dataset :
-
-Organize your dataset into training, validation (optional), and test (optional) splits. For fine-tuning, only train and validation are required. Or use open source dataset from [Hugging Face](https://huggingface.co/datasets)
-
-## 4. Fine-tune with LoRA : 
-
-Run LoRA fine-tuning with mlx_lm.lora
-
-    mlx_lm.lora \
-  	--model ./mlx_model \
-    --train \
-  	--data ./data \
-  	--fine-tune-type lora \
-  	--optimizer adamw \
-  	--batch-size 8 \
-  	--iters 600 \
-    --learning-rate 5e-05 \
-  	--val-batches -1 \
-  	--steps-per-report 10 \
-    --steps-per-eval 100 \
-  	--save-every 100 \
-  	--mask-prompt \
-  	--grad-checkpoint \
-  	--max-seq-length 1024 \
-  	--seed 42
-
-Flags explained :
-
-`--model —> Path (or Hugging Face repo) of the base model you want to fine-tune.`
-
-`--train —> Enables training mode. Without this, the script may only load/evaluate the model.`
-
-`--data —> Directory (or Hugging Face dataset) containing train.jsonl, valid.jsonl, and optionally.`
-
-`--fine-tune-type —> Chooses the fine-tuning strategy. Options are:`
-
- `— lora : parameter efficient`
-
- `— dora : a bit more expressive than LoRA.`
-
- `— full : update all model weights.`
-
-`--optimizer —> Optimization algorithm, adamw is widely used for transformers (better weight decay handling).`
-
-`--batch-size —> Number of samples per step.`
-
-`--iters —> Number of training iterations (steps).`
-
-`--learning-rate —> Step size for updating model weights.`
-
-`--val-batches —> Number of validation batches, -1 uses the entire validation set.`
-
-`--steps-per-report —> Frequency (in steps) for printing training loss/logs to console.`
-
-`--steps-per-eval —> Frequency for running validation (on the valid.jsonl set).`
-
-`--save-every —> Save checkpoints every N steps.`
-
-`--mask-prompt —> Mask the prompt in the loss when training.`
-
-`--grad-checkpoint —> Activates gradient checkpointing.`
-
-`--max-seq-length —> Maximum number of tokens per input sequence.`
-
-`--seed —> The PRNG seed.`
-
-This produces an [./adapters/](https://github.com/Sudeep5663/Running-llama.cpp-Locally-on-macOS/tree/main/Fine_Tune/adapters) directory containing the LoRA weights.
-
-## 5. Generate responses with adapters (optional test) :
-
-You can test the fine-tuned model before fusing:
-
-    mlx_lm.generate \
-	--model ./mlx_model \
-	--adapter-path ./adapters/ \
-	--prompt “ Your prompt here ”
-
-Flags explained :
-
-`--adapter-path —> Optional path for the trained adapter weights and config.`
-
-`--prompt —> Message to be processed by the model`
-
-## 6. Fusing Adapters :
-
-Naively fusing adapters into the quantized mlx_model and exporting fails. You may encounter :
-
-* NotImplementedError : Conversion of quantized models is not yet supported.
-* ValueError : [save_gguf] can only serialize row-major arrays.
-
-Instead of the MLX model, download the Hugging Face base model (non-quantized):
-
-    huggingface-cli download meta-llama/Llama-3.2-3B-Instruct --local-dir ./hf_base_mode
-
-Fuse the adapters into this base model :
-
-    mlx_lm.fuse \
-	--model ./hf_base_model \
-	--adapter-path ./adapters/ \
-	--save-path ./hf_fused_model
-
-Reference :
-
-[mlx_lora](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/LORA.md#Data)
-
-## 7. Convert fused Hugging Face model to GGUF :
-
-Use the llama.cpp conversion script, Clone llama.cpp repository to your local system if not :
-
-    git clone https://github.com/ggerganov/llama.cpp.git
-
-    python3 /path/to/llama.cpp/convert_hf_to_gguf.py \
-  	./hf_fused_model \
-  	--outfile ./fused_model.ggu
-
-## 8. Qunatize the GGUF model :
-
-Quantization makes the GGUF model lighter and faster for CPU/GPU inference :
-
-    /path/to/llama.cpp/quantize \
-  	./fused_model.gguf \
-  	./fused_model_Q4_K_M.gguf \
-  	Q4_K_M
-
-## 9. Run inference with llama.cpp :
-
-Finally, serve the fine-tuned model :
-
-    llama-sever \
-    --model ./qunatized_fine-tuned_gguf_model_path \
-    --host 0.0.0.0 \
-	--port 8080 \
-    --api-key <Your api key> \
-    -ngl -1 \
-    -t 8 \
-    -kvu
-
-## 10. Query via Python :
-
-Create a Python Client ( client.py ) :
-
--- [client](https://github.com/Sudeep5663/llama.cpp/blob/main/test4.py)
+        collection.add(
+            documents=training_chunks,
+            metadatas=[{"source": "train"}] * len(training_chunks),
+            ids=[str(i) for i in range(len(training_chunks))],
+            embeddings=embeddings
+        )
+
+## 2. Retrieval Function
+
+Given a query, retrieve the top-5 similar chunks from ChromaDB.
+
+        def retrieve_relevant_chunks(query): 
+           result = collection.query(query_texts=query, n_results=5) 
+           return result['documents'][0]
+
+## 3. Similarity Check
+
+After the LLM generates an answer, check how close it is to retrieved context using cosine similarity.
+If similarity < 0.75, return a fallback message instead of the LLM output.
+
+        def check_similarity(retrieved_chunks, answer):
+            answer_vec = encoder.encode(answer)
+            chunk_vecs = encoder.encode(retrieved_chunks)
+            sims = cosine_similarity([answer_vec], chunk_vecs)
+            max_sim = float(np.max(sims))
+            return max_sim >= 0.75, max_sim
+
+## 4. FastAPI Backend
+
+Handles concurrent requests using:
+* AsyncIO Semaphore : limits simultaneous requests to the LLM server.
+* Worker Thread : pulls requests from a queue and processes them.
+
+1. Request
+
+Defines input payload.
+
+        class prompt_request(BaseModel):
+            prompt: str
+            model: str = "GGUF_model.gguf"
+            temperature: float = 0.2
+            top_p: float = 0.9
+            max_tokens: int = 1024
+
+2. Payload Creation
+
+Each query is expanded with retrieved context before being sent to the LLM.
+
+        def cre_payload(prompt, model, temperature, top_p, max_tokens):
+            retrieved = retrieve_relevant_chunks(prompt)
+            context = "\n\n".join(retrieved)
+
+            full_prompt = (
+                f"Use only the following context to answer.\n\n"
+                f"Context:\n{context}\n\n"
+                f"Q: {prompt}\nA:"
+            )
+            return {
+                'model': model,
+                'messages': [
+                    {'role': 'system', 'content': 'You are B9 Assistant, a helpful support bot...'},
+                    {'role': 'user', 'content': full_prompt}
+                ],
+                'temperature': temperature,
+                'top_p': top_p,
+                'max_tokens': max_tokens,
+            }, retrieved
+
+3. Sending Requests to LLaMA.cpp
+
+        async def send_request(payload):
+            async with httpx.AsyncClient(timeout=90) as client:
+                return await client.post(url, headers=headers, data=json.dumps(payload))
+
+4. Processing a Request
+
+* Truncate prompt if exceeds context window.
+* Add context to query.
+* Call LLaMA server.
+* Run similarity check.
+* If below threshold → return fallback.
+
+        async def process_request(request_data, future: asyncio.Future):
+            async with semaphore:
+                start_time = time.time()
+                input_tokens = len(tokenizer.encode(request_data.prompt))
+        
+                if input_tokens + request_data.max_tokens > n_ctx_per_seq:
+                    allowed_input_tokens = n_ctx_per_seq - request_data.max_tokens
+                    if allowed_input_tokens <= 0:
+                         tokens = tokenizer.encode(request_data.prompt)[
+                           :allowed_input_tokens]
+                        truncated_prompt = tokenizer.decode(tokens)
+                else:
+            truncated_prompt = request_data.prompt
+
+        payload, retrieved = cre_payload(
+            truncated_prompt,
+            request_data.model,
+            request_data.temperature,
+            request_data.top_p,
+            request_data.max_tokens
+        )
+
+        response = await send_request(
+            payload,
+        )
+        response_json = response.json()
+        output_text = (
+            response_json.get("choices", [{}])[0].get(
+                "message", {}).get("content", "")
+        )
+        is_confident, sim = check_similarity(retrieved, output_text)
+
+        if not is_confident:
+            output_text = f"I'm not sure about that. Could you give more info? (sim={sim:.2f})"
+
+
+        end_time = time.time()
+        result = {
+            "output_text": output_text,
+            "time_taken": round(end_time - start_time, 2)
+        }
+        
+        if not future.done():
+            future.set_result(result)
+
+5. Background Worker
+
+Handles queued requests.
+
+       def worker():
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+
+            async def worker_loop():
+                while True:
+                    request_data, future = await loop.run_in_executor(None, request_queue.get)
+                    await process_request(request_data, future)
+                    request_queue.task_done()
+
+            loop.create_task(worker_loop())
+            loop.run_forever()
+
+6. FastAPI Endpoint
+
+        @app.post("/generate")
+        async def generate(request: prompt_request):
+            loop = asyncio.get_event_loop()
+            future = loop.create_future()
+            request_queue.put((request, future))
+            return await future
+
+***
+
+This ensures the model is grounded in training data, avoids hallucination, and gracefully handles uncertain queries.
+
+## Example Interaction : 
+
+If you haven't converted your fused model then :
+
+        pip install mlx_lm
+
+Use the generate method of the mlx_lm to generate response from the fused model.
+
+-- [Retrive](https://github.com/sudeep-07-hub/Running-llama.cpp-Locally-on-macOS/blob/main/Fine_Tune/Similarity_Check/Retrive.py)
 
 Run :
 
-    python3 client.py
+        python3 Retrive.py
+
+If you have already fused and converted GGUF file then :
+
+-- [fine_tuned_model](https://github.com/sudeep-07-hub/Running-llama.cpp-Locally-on-macOS/blob/main/Fine_Tune/Similarity_Check/fine_tuned_model.py)
+
+Run the server
+
+Make sure you have Uvicorn installed :
+
+         pip install uvicorn
+
+Start the FastAPI server with :
+
+         uvicorn <file_name>:app --reload
+
+-- [Client](https://github.com/sudeep-07-hub/Running-llama.cpp-Locally-on-macOS/blob/main/Fine_Tune/Similarity_Check/Clint.py)
+
+Run the Client script and inference the model
+
+         python3 Clinet.py
